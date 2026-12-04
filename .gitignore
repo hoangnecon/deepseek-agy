@@ -1,5 +1,6 @@
 /deepseek-agy
 deepseek-agy.exe
+/dist/
 *.out
 *.test
 *.local

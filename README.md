@@ -7,12 +7,15 @@ Run **DeepSeek V4.1 Flash** (`deepseek-flash`) — and optionally **DeepSeek V4 
 - **Zero external Go dependencies** — Go 1.26 standard library only (including native Win32 DLL calls via `syscall` on Windows); `go.mod` has no `require` lines.
 - **One credential** — your DeepSeek API key, stored once with `auth login` (`0600` on macOS/Unix; user-profile NTFS ACLs in `%APPDATA%\deepseek-agy` on Windows), or supplied per shell with `DEEPSEEK_API_KEY`.
 - **Lossless native passthrough** — Google and Claude traffic is forwarded byte for byte, including streaming and gRPC.
+- **Native picker icon** — the DeepSeek whale SVG is embedded in the binary and served through `ModelDetails.iconDetails`, so the model shows DeepSeek's own logo in Antigravity's model picker on every platform.
 - **No tier-gate bypasses** — no synthetic Orchestrator models or entitlement flags.
 - **No secrets in output** — commands print a masked key at most, and `DEEPSEEK_API_KEY` is stripped from Antigravity's child environment (case-insensitively on Windows).
 
 ## Quick Start
 
 ### 1. Install
+
+Prebuilt binaries (`windows/amd64`, `darwin/arm64`, `darwin/amd64`, `linux/amd64`) are attached to every [GitHub release](https://github.com/hoangnecon/deepseek-agy/releases). Everything below builds from source.
 
 #### macOS / Unix
 
@@ -120,6 +123,7 @@ State lives in the config directory:
 - [Documentation hub](docs/README.md) — index of architecture, security, and protocol specifications.
 - [Architecture](docs/architecture.md) — listener, routing, passthrough proofs, and the Gemini↔DeepSeek translation pipeline.
 - [Security model](docs/security.md) — trust boundaries, credential hygiene, and explicit non-goals.
+- [Changelog](CHANGELOG.md) — release history and version notes.
 
 ## Development
 
