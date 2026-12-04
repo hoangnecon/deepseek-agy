@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -24,14 +25,6 @@ const (
 	leafValidityDuration = 825 * 24 * time.Hour
 	renewalWindow        = 30 * 24 * time.Hour
 )
-
-var systemCABundleCandidates = []string{
-	"/etc/ssl/certs/ca-certificates.crt",
-	"/etc/pki/tls/certs/ca-bundle.crt",
-	"/etc/ssl/ca-bundle.pem",
-	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-	"/etc/ssl/cert.pem",
-}
 
 // CertPaths holds the paths to generated local TLS materials and combined CA bundle.
 type CertPaths struct {
@@ -53,8 +46,10 @@ func EnsureLocalCerts(certsDir string) (CertPaths, *tls.Config, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return CertPaths{}, nil, fmt.Errorf("create certs dir: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return CertPaths{}, nil, fmt.Errorf("chmod certs dir: %w", err)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return CertPaths{}, nil, fmt.Errorf("chmod certs dir: %w", err)
+		}
 	}
 
 	paths := CertPaths{
@@ -316,7 +311,10 @@ func ClientTLSConfigFromEnv() *tls.Config {
 func normalizeCertPath(p string) string {
 	clean := filepath.Clean(p)
 	if abs, err := filepath.Abs(clean); err == nil {
-		return abs
+		clean = abs
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
 	}
 	return clean
 }
@@ -337,25 +335,12 @@ func readSystemCABundle(excludePath string) []byte {
 		out.WriteByte('\n')
 	}
 
-	var loadedSystem string
-	for _, p := range systemCABundleCandidates {
-		if p == "" {
-			continue
-		}
-		cleanP := normalizeCertPath(p)
-		if cleanP == cleanExclude {
-			continue
-		}
-		if raw, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-			appendPEM(raw)
-			loadedSystem = cleanP
-			break
-		}
-	}
+	sysPEM, loadedSystem := loadPlatformSystemCAs(cleanExclude)
+	appendPEM(sysPEM)
 
 	if envPath := strings.TrimSpace(os.Getenv("SSL_CERT_FILE")); envPath != "" {
 		cleanEnv := normalizeCertPath(envPath)
-		if cleanEnv != cleanExclude && cleanEnv != loadedSystem {
+		if cleanEnv != cleanExclude && (loadedSystem == "" || cleanEnv != loadedSystem) {
 			if raw, err := os.ReadFile(envPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 				appendPEM(raw)
 			}
@@ -378,6 +363,9 @@ func ensurePermissions(path string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	if info.Mode().Perm() != mode {
 		return os.Chmod(path, mode)
 	}
@@ -398,9 +386,11 @@ func writeFileAtomically(path string, data []byte, mode os.FileMode) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}
-	if err := tmp.Chmod(mode); err != nil {
-		cleanup()
-		return err
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(mode); err != nil {
+			cleanup()
+			return err
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		cleanup()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,8 @@ func TestSecretStringMasksAndRedacts(t *testing.T) {
 func boolPtr(v bool) *bool { return &v }
 
 func TestConfigDefaultsAndEnvParsing(t *testing.T) {
-	cfg, err := LoadFromEnv(func(string) string { return "" })
+	emptyEnv := func(string) string { return "" }
+	cfg, err := LoadFromEnv(emptyEnv)
 	if err != nil {
 		t.Fatalf("LoadFromEnv(empty): %v", err)
 	}
@@ -89,8 +91,12 @@ func TestConfigDefaultsAndEnvParsing(t *testing.T) {
 	if cfg.EnablePro || cfg.NoFast || cfg.AllowPassthroughOnly {
 		t.Fatalf("expected optional booleans false by default: %+v", cfg)
 	}
-	if cfg.AppPath != DefaultAppPath {
-		t.Fatalf("AppPath = %q, want %q", cfg.AppPath, DefaultAppPath)
+	wantAppPath := DefaultAppPathForEnv(emptyEnv)
+	if cfg.AppPath != wantAppPath {
+		t.Fatalf("AppPath = %q, want %q", cfg.AppPath, wantAppPath)
+	}
+	if runtime.GOOS != "windows" && wantAppPath != DefaultAppPath {
+		t.Fatalf("DefaultAppPathForEnv on %s = %q, want %q", runtime.GOOS, wantAppPath, DefaultAppPath)
 	}
 	if cfg.KeySource != KeySourceNone {
 		t.Fatalf("KeySource = %q, want %q for an empty environment", cfg.KeySource, KeySourceNone)
@@ -252,8 +258,9 @@ func TestLoadEffectiveDefaultsWhenNothingIsConfigured(t *testing.T) {
 	if cfg.ConfigDir != cfgDir {
 		t.Fatalf("ConfigDir = %q, want %q", cfg.ConfigDir, cfgDir)
 	}
-	if cfg.AppPath != DefaultAppPath {
-		t.Fatalf("AppPath = %q, want default %q", cfg.AppPath, DefaultAppPath)
+	wantAppPath := DefaultAppPathForEnv(getenv)
+	if cfg.AppPath != wantAppPath {
+		t.Fatalf("AppPath = %q, want default %q", cfg.AppPath, wantAppPath)
 	}
 	if !cfg.DeepSeekAPIKey.IsEmpty() || cfg.KeySource != KeySourceNone {
 		t.Fatalf("key = %q/%q, want empty and %q", cfg.DeepSeekAPIKey.Raw(), cfg.KeySource, KeySourceNone)
@@ -371,17 +378,19 @@ func TestLoadEffectivePartialStoredConfigKeepsDefaults(t *testing.T) {
 	if err := SaveStoredConfig(cfgDir, StoredConfig{Port: 24999}); err != nil {
 		t.Fatalf("SaveStoredConfig: %v", err)
 	}
-	cfg, err := LoadEffective(func(k string) string {
+	getenv := func(k string) string {
 		if k == "DEEPSEEK_AGY_CONFIG_DIR" {
 			return cfgDir
 		}
 		return ""
-	})
+	}
+	cfg, err := LoadEffective(getenv)
 	if err != nil {
 		t.Fatalf("LoadEffective: %v", err)
 	}
-	if cfg.Host != DefaultHost || cfg.AppPath != DefaultAppPath {
-		t.Fatalf("Host/AppPath = %q/%q, want defaults", cfg.Host, cfg.AppPath)
+	wantAppPath := DefaultAppPathForEnv(getenv)
+	if cfg.Host != DefaultHost || cfg.AppPath != wantAppPath {
+		t.Fatalf("Host/AppPath = %q/%q, want defaults %q/%q", cfg.Host, cfg.AppPath, DefaultHost, wantAppPath)
 	}
 	if cfg.Port != 24999 {
 		t.Fatalf("Port = %d, want 24999", cfg.Port)
@@ -417,6 +426,9 @@ func TestLoadEffectiveRejectsInvalidPortAndMalformedFiles(t *testing.T) {
 }
 
 func TestLoadEffectivePropagatesInsecureCredentialsPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
 	const secret = "sk-insecure-effective-key"
 	cfgDir := t.TempDir()
 	writeFileWithMode(t, CredentialsFilePath(cfgDir), []byte(`{"deepseek_api_key":"`+secret+`"}`), 0o644)

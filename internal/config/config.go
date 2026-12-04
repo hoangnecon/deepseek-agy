@@ -31,7 +31,8 @@ const (
 	SafetyHeadroomTokens     = 16384
 	DefaultIdleWatchdog      = 12 * time.Minute
 
-	// DefaultAppPath is the default Antigravity 2.0 application bundle used by `launch`.
+	// DefaultAppPath is the default macOS Antigravity 2.0 application bundle used by `launch`.
+	// Cross-platform callers should use DefaultAppPathForEnv.
 	DefaultAppPath = "/Applications/Antigravity 2.app"
 )
 
@@ -66,7 +67,7 @@ type Config struct {
 	AICodeBaseURL   string
 	CloudCodeURLs   []string
 	ConfigDir       string
-	// AppPath is the Antigravity 2.0 application bundle the CLI launches.
+	// AppPath is the Antigravity 2.0 application bundle or executable the CLI launches.
 	AppPath              string
 	EnablePro            bool
 	NoFast               bool
@@ -147,7 +148,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		AICodeBaseURL:   DefaultAICodeBaseURL,
 		CloudCodeURLs:   DefaultCloudCodeURLs(),
 		ConfigDir:       cfgDir,
-		AppPath:         DefaultAppPath,
+		AppPath:         DefaultAppPathForEnv(getenv),
 		EnablePro:       parseBoolEnv(getenv("DEEPSEEK_ENABLE_PRO")),
 		NoFast:          parseBoolEnv(getenv("DEEPSEEK_DISABLE_FAST")),
 		IdleWatchdog:    DefaultIdleWatchdog,
@@ -193,7 +194,7 @@ func LoadEffective(getenv func(string) string) (Config, error) {
 		AICodeBaseURL:   DefaultAICodeBaseURL,
 		CloudCodeURLs:   DefaultCloudCodeURLs(),
 		ConfigDir:       cfgDir,
-		AppPath:         DefaultAppPath,
+		AppPath:         DefaultAppPathForEnv(getenv),
 		KeySource:       KeySourceNone,
 		IdleWatchdog:    DefaultIdleWatchdog,
 	}

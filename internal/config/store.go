@@ -139,7 +139,7 @@ func SaveStoredAPIKey(cfgDir string, key SecretString) error {
 // It returns false, nil when no credentials file exists.
 func DeleteStoredAPIKey(cfgDir string) (bool, error) {
 	path := CredentialsFilePath(cfgDir)
-	if err := os.Remove(path); err != nil {
+	if err := removeFile(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
@@ -152,7 +152,7 @@ func DeleteStoredAPIKey(cfgDir string) (bool, error) {
 // nil error. When requireOwnerOnly is set the file is refused unless only the owner can
 // read or write it.
 func readStoreFile(path string, requireOwnerOnly bool) ([]byte, bool, error) {
-	f, err := os.Open(path)
+	f, err := openStoreFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
@@ -219,9 +219,11 @@ func ensureDir(dir string, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, perm); err != nil {
 		return fmt.Errorf("create config directory %s: %w", dir, err)
 	}
-	// MkdirAll is subject to the process umask; force the exact mode on the directory just created.
-	if err := os.Chmod(dir, perm); err != nil {
-		return fmt.Errorf("set config directory %s permissions to %04o: %w", dir, perm, err)
+	if runtime.GOOS != "windows" {
+		// MkdirAll is subject to the process umask; force the exact mode on the directory just created.
+		if err := os.Chmod(dir, perm); err != nil {
+			return fmt.Errorf("set config directory %s permissions to %04o: %w", dir, perm, err)
+		}
 	}
 	return nil
 }
@@ -245,12 +247,14 @@ func writeFileAtomic(path string, data []byte, perm, dirPerm os.FileMode) error 
 	defer func() {
 		if !committed {
 			_ = tmp.Close()
-			_ = os.Remove(tmpName)
+			_ = removeFile(tmpName)
 		}
 	}()
 
-	if err := tmp.Chmod(perm); err != nil {
-		return fmt.Errorf("set mode %04o on temp file for %s: %w", perm, path, err)
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(perm); err != nil {
+			return fmt.Errorf("set mode %04o on temp file for %s: %w", perm, path, err)
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("write temp file for %s: %w", path, err)
@@ -261,7 +265,7 @@ func writeFileAtomic(path string, data []byte, perm, dirPerm os.FileMode) error 
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file for %s: %w", path, err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replaceFile(tmpName, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	committed = true

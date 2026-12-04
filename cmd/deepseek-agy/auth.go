@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
@@ -131,22 +130,6 @@ func isTerminal(f *os.File) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-// disableEcho turns off terminal echo with stty and returns a restore function. stty reads
-// the terminal mode from its own stdin, so f must be the terminal. The caller defer-restores
-// echo, so a failed or interrupted read never leaves the terminal unusable.
-func disableEcho(f *os.File) (func(), error) {
-	off := exec.Command("stty", "-echo")
-	off.Stdin = f
-	if err := off.Run(); err != nil {
-		return nil, fmt.Errorf("disable terminal echo: %w", err)
-	}
-	return func() {
-		on := exec.Command("stty", "echo")
-		on.Stdin = f
-		_ = on.Run()
-	}, nil
-}
-
 // echoRestorer restores terminal echo at most once, whether the normal return path or the
 // signal path gets there first.
 type echoRestorer struct {
@@ -199,17 +182,6 @@ func promptSecret(stdin io.Reader, stdout io.Writer, prompt string) (string, err
 	signal.Stop(sigCh)
 	fmt.Fprintln(stdout)
 	return key, readErr
-}
-
-// reRaiseSignal restores the default disposition for interrupting signals and re-sends sig
-// to this process, so an interrupted prompt exits like any other interrupted command.
-func reRaiseSignal(sig os.Signal) {
-	signal.Reset(os.Interrupt, syscall.SIGTERM)
-	proc, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		return
-	}
-	_ = proc.Signal(sig)
 }
 
 // modelIDs extracts model identifiers from a GET /models response.
@@ -272,10 +244,10 @@ func cmdAuthWithDeps(args []string, deps authDeps) int {
 }
 
 func printAuthUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: deepseek-agy auth <subcommand> [flags]
+	fmt.Fprintf(w, `Usage: deepseek-agy auth <subcommand> [flags]
 
 Subcommands:
-  login     Verify a DeepSeek API key and store it in credentials.json (0600)
+  login     Verify a DeepSeek API key and store it in credentials.json%s
   status    Show the key source, masked key, live models, and balance
   logout    Remove the stored API key
 
@@ -283,7 +255,8 @@ Flags:
   auth login   --key <key> | --stdin | (interactive prompt), --no-verify
   auth status  --json, --offline
 
-Precedence: CLI flag > DEEPSEEK_API_KEY > credentials.json > defaults.`)
+Precedence: CLI flag > DEEPSEEK_API_KEY > credentials.json > defaults.
+`, authUsageCredsNote())
 }
 
 func cmdAuthLogin(args []string, deps authDeps) int {
@@ -391,8 +364,8 @@ func cmdAuthLogin(args []string, deps authDeps) int {
 		return 1
 	}
 
-	fmt.Fprintf(deps.Stdout, "Stored DeepSeek API key %s in %s (mode 0600).\n",
-		maskAPIKey(key), config.CredentialsFilePath(cfgDir))
+	fmt.Fprintf(deps.Stdout, "Stored DeepSeek API key %s in %s%s.\n",
+		maskAPIKey(key), config.CredentialsFilePath(cfgDir), storedCredsModeNote())
 	if models != nil {
 		fmt.Fprintf(deps.Stdout, "Verified GET /models: %d models (%s).\n",
 			len(models.Data), strings.Join(modelIDs(models), ", "))
@@ -466,7 +439,7 @@ func cmdAuthStatus(args []string, deps authDeps) int {
 		report.Error = err.Error()
 		if errors.Is(err, config.ErrInsecureCredentialsPerms) {
 			report.Warnings = append(report.Warnings, "credentials.json was not read because its permissions are too open")
-			report.Hint = fmt.Sprintf(`chmod 600 %q, or run "deepseek-agy auth login" to rewrite it with 0600`, report.CredentialsFile)
+			report.Hint = insecureCredentialsHint(report.CredentialsFile)
 		}
 		emitAuthStatus(deps, report, jsonOut)
 		return 1

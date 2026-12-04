@@ -11,15 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/hoangnecon/deepseek-agy/internal/config"
 	"github.com/hoangnecon/deepseek-agy/internal/tlsdual"
 )
-
-const defaultAntigravityAppPath = config.DefaultAppPath
 
 // appQuitTimeout bounds how long a graceful Antigravity quit may take before launch gives
 // up and asks the user to quit manually. Quitting is always graceful: no signal is sent.
@@ -111,26 +109,25 @@ func CheckHealthz(ctx context.Context, client *http.Client, baseURL, expectedCAB
 // and explicitly strips DEEPSEEK_API_KEY so Electron/extensions/terminals never inherit it.
 func BuildAntigravityEnv(baseEnv []string, baseURL, caBundle string) []string {
 	out := make([]string, 0, len(baseEnv)+6)
-	hasRealGeminiKey := false
+	realGeminiKey := ""
 
 	for _, entry := range baseEnv {
 		key, val, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
-		switch key {
-		case "DEEPSEEK_API_KEY",
-			"CLOUD_CODE_URL",
-			"GOOGLE_GEMINI_BASE_URL",
-			"AICODE_ENDPOINT_URL",
-			"SSL_CERT_FILE":
+		switch {
+		case envKeyEqual(key, "DEEPSEEK_API_KEY"),
+			envKeyEqual(key, "CLOUD_CODE_URL"),
+			envKeyEqual(key, "GOOGLE_GEMINI_BASE_URL"),
+			envKeyEqual(key, "AICODE_ENDPOINT_URL"),
+			envKeyEqual(key, "SSL_CERT_FILE"):
 			continue
-		case "GEMINI_API_KEY":
+		case envKeyEqual(key, "GEMINI_API_KEY"):
 			if strings.TrimSpace(val) == "" {
 				continue
 			}
-			hasRealGeminiKey = true
-			out = append(out, entry)
+			realGeminiKey = val
 		default:
 			out = append(out, entry)
 		}
@@ -142,48 +139,21 @@ func BuildAntigravityEnv(baseEnv []string, baseURL, caBundle string) []string {
 		"AICODE_ENDPOINT_URL="+baseURL,
 		"SSL_CERT_FILE="+caBundle,
 	)
-	if !hasRealGeminiKey {
+	if realGeminiKey != "" {
+		out = append(out, "GEMINI_API_KEY="+realGeminiKey)
+	} else {
 		out = append(out, "GEMINI_API_KEY="+config.PlaceholderGeminiAPIKey)
 	}
 	return out
-}
-
-// IsAntigravityRunning reports whether Antigravity Desktop 2.app is already running.
-func IsAntigravityRunning(appExe string) (bool, error) {
-	out, err := exec.Command("ps", "-eo", "pid=,command=").Output()
-	if err != nil {
-		return false, fmt.Errorf("check running Antigravity process: %w", err)
-	}
-	selfPID := os.Getpid()
-	parentPID := os.Getppid()
-	for _, line := range strings.Split(string(out), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		fields := strings.SplitN(trimmed, " ", 2)
-		if len(fields) != 2 {
-			continue
-		}
-		pid, pErr := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if pErr == nil && (pid == selfPID || pid == parentPID) {
-			continue
-		}
-		cmdLine := strings.TrimSpace(fields[1])
-		if strings.HasPrefix(cmdLine, appExe) && (len(cmdLine) == len(appExe) || cmdLine[len(appExe)] == ' ') {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // RunLaunch coordinates pre-flight single-instance checks, gateway startup/reuse,
 // secret-scrubbed environment injection, and Antigravity Desktop execution.
 func RunLaunch(ctx context.Context, opts LaunchOptions, cfg config.Config, deps LaunchDeps) error {
 	if strings.TrimSpace(opts.AppPath) == "" {
-		opts.AppPath = defaultAntigravityAppPath
+		opts.AppPath = defaultAntigravityAppPath()
 	}
-	appExe := filepath.Join(opts.AppPath, "Contents", "MacOS", "Antigravity")
+	appExe := resolveAppExecutable(opts.AppPath)
 
 	stdout := deps.Stdout
 	if stdout == nil {
@@ -211,7 +181,7 @@ func RunLaunch(ctx context.Context, opts LaunchOptions, cfg config.Config, deps 
 	}
 	if runningApp {
 		if !opts.Restart {
-			return fmt.Errorf("Antigravity appears to be running (%s); quit it with Cmd+Q or rerun as \"deepseek-agy launch --restart\", because macOS Electron single-instance drops injected gateway env vars", appExe)
+			return fmt.Errorf("Antigravity appears to be running (%s); quit it with %s or rerun as \"deepseek-agy launch --restart\", because %s drops injected gateway env vars", appExe, appQuitShortcut, appSingleInstanceNote)
 		}
 		if err := requestGracefulQuit(ctx, appExe, deps, isRunning, stdout); err != nil {
 			return err
@@ -302,7 +272,7 @@ func requestGracefulQuit(
 	if quitApp == nil {
 		quitApp = quitAntigravity
 	}
-	fmt.Fprintln(stdout, "Antigravity is running; requesting a graceful quit (osascript)...")
+	fmt.Fprintf(stdout, "Antigravity is running; requesting a graceful quit (%s)...\n", appQuitMechanism)
 	if err := quitApp(quitCtx, appExe); err != nil {
 		// A quit request that ran out of budget is a timeout, not a launch failure to debug.
 		if ctx.Err() == nil && errors.Is(quitCtx.Err(), context.DeadlineExceeded) {
@@ -320,33 +290,7 @@ func requestGracefulQuit(
 // appQuitTimeoutError tells the user how to finish the job by hand, because a graceful quit
 // the process did not complete must never be escalated to SIGKILL.
 func appQuitTimeoutError(timeout time.Duration) error {
-	return fmt.Errorf("Antigravity did not exit within %s; quit it manually with Cmd+Q and rerun \"deepseek-agy launch\"", timeout)
-}
-
-// quitAntigravity tells macOS to quit the app gracefully through AppleScript. Unlike a
-// signal, this lets Antigravity flush state and prompt about unsaved work.
-func quitAntigravity(ctx context.Context, appExe string) error {
-	name := appBundleName(appExe)
-	if name == "" {
-		return fmt.Errorf("cannot derive the application name from %s", appExe)
-	}
-	script := fmt.Sprintf("tell application %s to quit", strconv.Quote(name))
-	out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("osascript quit %q: %w (%s)", name, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// appBundleName derives "Antigravity 2" from
-// "/Applications/Antigravity 2.app/Contents/MacOS/Antigravity".
-func appBundleName(appExe string) string {
-	bundle := filepath.Dir(filepath.Dir(filepath.Dir(appExe)))
-	name := filepath.Base(bundle)
-	if !strings.HasSuffix(name, ".app") {
-		return ""
-	}
-	return strings.TrimSuffix(name, ".app")
+	return fmt.Errorf("Antigravity did not exit within %s; quit it manually with %s and rerun \"deepseek-agy launch\"", timeout, appQuitShortcut)
 }
 
 // waitForAppExit polls isRunning until the app is gone or the shared quit budget expires.
@@ -405,15 +349,12 @@ func normalizePathForCompare(p string) string {
 		trimmed = abs
 	}
 	if resolved, err := filepath.EvalSymlinks(trimmed); err == nil {
-		return resolved
+		trimmed = resolved
+	} else {
+		trimmed = filepath.Clean(trimmed)
 	}
-	return filepath.Clean(trimmed)
-}
-
-func printTerminalScrubNotice(w io.Writer) {
-	fmt.Fprintln(w, "Note: integrated terminals inherit CLOUD_CODE_URL/GOOGLE_GEMINI_BASE_URL/AICODE_ENDPOINT_URL/SSL_CERT_FILE (DEEPSEEK_API_KEY is stripped). Optional ~/.zshrc scrub snippet:")
-	fmt.Fprintln(w, `  if [ -n "$CLOUD_CODE_URL" ] && [ -z "$ANTIGRAVITY_RESOLVING_ENVIRONMENT" ]; then`)
-	fmt.Fprintln(w, `    unset CLOUD_CODE_URL GOOGLE_GEMINI_BASE_URL AICODE_ENDPOINT_URL SSL_CERT_FILE`)
-	fmt.Fprintln(w, `    [ "$GEMINI_API_KEY" = "deepseek-agy-local" ] && unset GEMINI_API_KEY`)
-	fmt.Fprintln(w, `  fi`)
+	if runtime.GOOS == "windows" {
+		trimmed = strings.ToLower(trimmed)
+	}
+	return trimmed
 }

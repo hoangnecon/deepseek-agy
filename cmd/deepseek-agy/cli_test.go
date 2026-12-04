@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -150,8 +151,8 @@ func TestLaunchFailsFastWhenAntigravityAlreadyRunning(t *testing.T) {
 		},
 		Stdout: &out,
 	})
-	if err == nil || !strings.Contains(err.Error(), "Cmd+Q") {
-		t.Fatalf("expected fail-fast error instructing Cmd+Q, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), appQuitShortcut) {
+		t.Fatalf("expected fail-fast error instructing %s, got: %v", appQuitShortcut, err)
 	}
 	if startCalled {
 		t.Fatal("gateway must not start if Antigravity is already running")
@@ -180,10 +181,19 @@ func TestRunLaunchLifecycleStartsStopsGatewayAndScrubsChildEnv(t *testing.T) {
 	var capturedEnv []string
 	var capturedExe string
 
+	appPath := "/Applications/Antigravity 2.app"
+	wantExe := "/Applications/Antigravity 2.app/Contents/MacOS/Antigravity"
+	wantScrub := "unset CLOUD_CODE_URL"
+	if runtime.GOOS == "windows" {
+		appPath = `C:\Users\Test\AppData\Local\Programs\antigravity\Antigravity.exe`
+		wantExe = appPath
+		wantScrub = "Remove-Item Env:CLOUD_CODE_URL"
+	}
+
 	err = RunLaunch(context.Background(), LaunchOptions{
 		Host:    "127.0.0.1",
 		Port:    port,
-		AppPath: "/Applications/Antigravity 2.app",
+		AppPath: appPath,
 	}, cfg, LaunchDeps{
 		IsRunning: func(string) (bool, error) { return false, nil },
 		StartGateway: func(context.Context, config.Config) (func(), error) {
@@ -205,8 +215,8 @@ func TestRunLaunchLifecycleStartsStopsGatewayAndScrubsChildEnv(t *testing.T) {
 	if !gwStarted || !appStarted || !gwStopped {
 		t.Fatalf("lifecycle flags mismatch: gwStarted=%v appStarted=%v gwStopped=%v", gwStarted, appStarted, gwStopped)
 	}
-	if capturedExe != "/Applications/Antigravity 2.app/Contents/MacOS/Antigravity" {
-		t.Fatalf("capturedExe = %q", capturedExe)
+	if capturedExe != wantExe {
+		t.Fatalf("capturedExe = %q, want %q", capturedExe, wantExe)
 	}
 	envMap := envToMap(capturedEnv)
 	if _, hasDS := envMap["DEEPSEEK_API_KEY"]; hasDS {
@@ -218,8 +228,8 @@ func TestRunLaunchLifecycleStartsStopsGatewayAndScrubsChildEnv(t *testing.T) {
 	if envMap["CLOUD_CODE_URL"] != fmt.Sprintf("http://127.0.0.1:%d", port) {
 		t.Fatalf("CLOUD_CODE_URL = %q", envMap["CLOUD_CODE_URL"])
 	}
-	if !strings.Contains(out.String(), "unset CLOUD_CODE_URL") {
-		t.Fatalf("expected optional terminal scrub notice in stdout, got: %s", out.String())
+	if !strings.Contains(out.String(), wantScrub) {
+		t.Fatalf("expected optional terminal scrub notice (%q) in stdout, got: %s", wantScrub, out.String())
 	}
 }
 
@@ -424,6 +434,16 @@ func freePort(t *testing.T) int {
 
 func writeFakeAppBundle(t *testing.T, dir, name string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		appDir := filepath.Join(dir, name)
+		if err := os.MkdirAll(appDir, 0o755); err != nil {
+			t.Fatalf("create fake app dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(appDir, "Antigravity.exe"), []byte("MZ"), 0o755); err != nil {
+			t.Fatalf("write fake app executable: %v", err)
+		}
+		return appDir
+	}
 	bundle := filepath.Join(dir, name+".app")
 	binDir := filepath.Join(bundle, "Contents", "MacOS")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -566,19 +586,25 @@ func TestAuthLoginPromptVerifiesAndStoresKey(t *testing.T) {
 	if creds.DeepSeekAPIKey != testAPIKey {
 		t.Fatalf("stored key mismatch")
 	}
-	info, err := os.Stat(config.CredentialsFilePath(dir))
-	if err != nil {
-		t.Fatalf("stat credentials: %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("credentials.json mode = %04o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(config.CredentialsFilePath(dir))
+		if err != nil {
+			t.Fatalf("stat credentials: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("credentials.json mode = %04o, want 0600", perm)
+		}
 	}
 
 	combined := out.String() + errb.String()
 	if strings.Contains(combined, testAPIKey) {
 		t.Fatalf("login output leaked the raw API key:\n%s", combined)
 	}
-	for _, want := range []string{"sk-t...cdef", "2 models", "CNY 1.95", "mode 0600"} {
+	wants := []string{"sk-t...cdef", "2 models", "CNY 1.95"}
+	if runtime.GOOS != "windows" {
+		wants = append(wants, "mode 0600")
+	}
+	for _, want := range wants {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("login output missing %q:\n%s", want, out.String())
 		}
@@ -930,6 +956,9 @@ func TestAuthStatusRedactsUpstreamErrorText(t *testing.T) {
 }
 
 func TestAuthStatusSurfacesInsecureCredentialsPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
 	dir, getenv := newTestConfigDir(t)
 	path := config.CredentialsFilePath(dir)
 	body := []byte(`{"deepseek_api_key":"` + testAPIKey + `"}` + "\n")
@@ -1290,29 +1319,21 @@ func TestConfigPathAndUsage(t *testing.T) {
 	}
 }
 
-func TestAppBundleName(t *testing.T) {
-	cases := map[string]string{
-		"/Applications/Antigravity 2.app/Contents/MacOS/Antigravity": "Antigravity 2",
-		"/tmp/Custom.app/Contents/MacOS/Custom":                      "Custom",
-		"/tmp/not-a-bundle/Antigravity":                              "",
-		"":                                                           "",
-	}
-	for exe, want := range cases {
-		if got := appBundleName(exe); got != want {
-			t.Fatalf("appBundleName(%q) = %q, want %q", exe, got, want)
-		}
-	}
-}
-
 func TestLaunchRestartQuitsGracefullyThenLaunches(t *testing.T) {
 	port := freePort(t)
+	appPath := "/Applications/Antigravity 2.app"
+	wantExe := "/Applications/Antigravity 2.app/Contents/MacOS/Antigravity"
+	if runtime.GOOS == "windows" {
+		appPath = `C:\Users\Test\AppData\Local\Programs\antigravity\Antigravity.exe`
+		wantExe = appPath
+	}
 	cfg := config.Config{
 		Host:            "127.0.0.1",
 		Port:            port,
 		DeepSeekAPIKey:  config.NewSecretString("sk-restart-secret"),
 		DeepSeekBaseURL: config.DefaultDeepSeekBaseURL,
 		ConfigDir:       t.TempDir(),
-		AppPath:         "/Applications/Antigravity 2.app",
+		AppPath:         appPath,
 		IdleWatchdog:    config.DefaultIdleWatchdog,
 	}
 	var out bytes.Buffer
@@ -1323,14 +1344,14 @@ func TestLaunchRestartQuitsGracefullyThenLaunches(t *testing.T) {
 	err := RunLaunch(context.Background(), LaunchOptions{
 		Host:    "127.0.0.1",
 		Port:    port,
-		AppPath: "/Applications/Antigravity 2.app",
+		AppPath: appPath,
 		Restart: true,
 	}, cfg, LaunchDeps{
 		IsRunning: func(string) (bool, error) { return running, nil },
 		QuitApp: func(_ context.Context, appExe string) error {
 			quitCalls++
-			if appExe != "/Applications/Antigravity 2.app/Contents/MacOS/Antigravity" {
-				t.Errorf("QuitApp got exe %q", appExe)
+			if appExe != wantExe {
+				t.Errorf("QuitApp got exe %q, want %q", appExe, wantExe)
 			}
 			running = false
 			return nil
@@ -1391,8 +1412,8 @@ func TestLaunchRestartFailsWhenAppNeverExits(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "did not exit") {
 		t.Fatalf("expected a timeout error, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "Cmd+Q") {
-		t.Fatalf("timeout error must tell the user how to quit manually: %v", err)
+	if !strings.Contains(err.Error(), appQuitShortcut) {
+		t.Fatalf("timeout error must tell the user how to quit manually (%s): %v", appQuitShortcut, err)
 	}
 	if quitCalls != 1 {
 		t.Fatalf("QuitApp called %d times, want 1", quitCalls)
@@ -1437,7 +1458,7 @@ func TestLaunchUsesStoredKeyAndConfiguredAppPath(t *testing.T) {
 	if gotCfg.Port != port {
 		t.Fatalf("port = %d, want %d", gotCfg.Port, port)
 	}
-	wantExe := filepath.Join(appPath, "Contents", "MacOS", "Antigravity")
+	wantExe := resolveAppExecutable(appPath)
 	if gotExe != wantExe {
 		t.Fatalf("launched %q, want %q", gotExe, wantExe)
 	}
@@ -1673,8 +1694,8 @@ func TestLaunchRestartBoundsHangingQuitRequest(t *testing.T) {
 		},
 		Stdout: &out,
 	})
-	if err == nil || !strings.Contains(err.Error(), "did not exit") || !strings.Contains(err.Error(), "Cmd+Q") {
-		t.Fatalf("expected the actionable quit-timeout error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "did not exit") || !strings.Contains(err.Error(), appQuitShortcut) {
+		t.Fatalf("expected the actionable quit-timeout error (%s), got: %v", appQuitShortcut, err)
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("quit request was not bounded by AppExitTimeout: elapsed %s", elapsed)

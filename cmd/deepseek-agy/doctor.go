@@ -45,14 +45,14 @@ func RunDoctor(ctx context.Context, cfg config.Config, jsonOut bool, stdout io.W
 		GatewayURL: baseURL,
 	}
 
-	// 1. Go runtime + Antigravity 2.app presence. The bundle path comes from the effective
+	// 1. Go runtime + Antigravity Desktop presence. The app path comes from the effective
 	// configuration (flag > env > config.json > default), so a non-standard install is checked
 	// where the user actually pointed it.
 	appPath := cfg.AppPath
 	if strings.TrimSpace(appPath) == "" {
-		appPath = defaultAntigravityAppPath
+		appPath = defaultAntigravityAppPath()
 	}
-	appExe := filepath.Join(appPath, "Contents", "MacOS", "Antigravity")
+	appExe := resolveAppExecutable(appPath)
 	if _, err := os.Stat(appExe); err == nil {
 		report.Checks = append(report.Checks, DoctorCheck{
 			Name:   "runtime_and_app",
@@ -189,7 +189,7 @@ func checkLocalCerts(certsDir string) (status, detail string) {
 		if err != nil {
 			return "fail", fmt.Sprintf("missing %s: %v", p, err)
 		}
-		if f.key && info.Mode().Perm()&0o077 != 0 {
+		if runtime.GOOS != "windows" && f.key && info.Mode().Perm()&0o077 != 0 {
 			return "fail", fmt.Sprintf("insecure key permissions %04o on %s (want 0600)", info.Mode().Perm(), p)
 		}
 	}

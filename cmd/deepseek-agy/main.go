@@ -89,18 +89,19 @@ func runCLIWithStdin(args []string, getenv func(string) string, stdin io.Reader,
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: deepseek-agy <command> [subcommand] [flags]
+	fmt.Fprintf(w, `Usage: deepseek-agy <command> [subcommand] [flags]
 
 Commands:
   auth      Store, inspect, or remove the DeepSeek API key (login, status, logout)
   config    Show or change persistent CLI settings (show, set, unset, path)
   serve     Start the dual HTTP/TLS loopback gateway
-  launch    Start gateway if needed and launch /Applications/Antigravity 2.app
+  launch    Start gateway if needed and launch %s
   doctor    Verify toolchain, local TLS bundle, /healthz, and the DeepSeek API key
   smoke     Run minimal live DeepSeek V4.1 protocol probes (Section 9)
   version   Print version and target spec revision
 
-Run "deepseek-agy auth --help" or "deepseek-agy config --help" for details.`)
+Run "deepseek-agy auth --help" or "deepseek-agy config --help" for details.
+`, appDisplayTarget)
 }
 
 // missingKeyHint is the single actionable message every command prints when no API key
@@ -124,7 +125,7 @@ func printMissingKeyHint(w io.Writer, cfg config.Config) {
 func reportConfigError(w io.Writer, err error) {
 	fmt.Fprintf(w, "config error: %v\n", err)
 	if errors.Is(err, config.ErrInsecureCredentialsPerms) {
-		fmt.Fprintln(w, `hint: chmod 600 the file named above, or run "deepseek-agy auth login" to rewrite it with 0600`)
+		fmt.Fprintf(w, "hint: %s\n", insecureCredentialsGenericHint())
 	}
 }
 
@@ -203,8 +204,8 @@ func cmdLaunchWithDeps(args []string, getenv func(string) string, stdout, stderr
 	fs.IntVar(&opts.Port, "port", opts.Port, "loopback bind port")
 	fs.BoolVar(&opts.EnablePro, "enable-pro", opts.EnablePro, "enable deepseek-v4-pro")
 	fs.BoolVar(&opts.NoFast, "no-fast", opts.NoFast, "hide non-thinking deepseek-flash-fast")
-	fs.StringVar(&opts.AppPath, "app", opts.AppPath, "path to Antigravity 2.app")
-	fs.BoolVar(&opts.Restart, "restart", false, "gracefully quit a running Antigravity 2.app and relaunch it")
+	fs.StringVar(&opts.AppPath, "app", opts.AppPath, appFlagDescription)
+	fs.BoolVar(&opts.Restart, "restart", false, restartFlagDescription)
 	if code, done := parseFlags(fs, args); done {
 		return code
 	}

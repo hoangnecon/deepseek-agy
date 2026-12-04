@@ -1,11 +1,11 @@
 # Architecture
 
-Deepseekagy is a single Go binary (`deepseek-agy`) that sits between Antigravity Desktop 2.0 and the internet. It does exactly two jobs:
+Deepseekagy is a single Go binary (`deepseek-agy`) for **macOS and Windows** that sits between Antigravity Desktop 2.0 and the internet. It does exactly two jobs:
 
 1. **Get out of the way** of native Google and Claude traffic, which is forwarded byte for byte.
 2. **Translate** Google Gemini `v1beta` requests for the models the operator mapped to DeepSeek, and translate DeepSeek's OpenAI-compatible responses back into Gemini responses.
 
-Everything runs in one process on the loopback interface. There is no database, no external Go dependency (`go.mod` declares zero `require` directives), and no state on disk is required apart from a locally generated TLS CA bundle.
+Everything runs in one process on the loopback interface. There is no database, no external Go dependency (`go.mod` declares zero `require` directives; Windows OS integration uses pure stdlib `syscall` — `syscall.NewLazyDLL` for `kernel32.dll`/`user32.dll` and stdlib `syscall.Cert*` bindings to `crypt32.dll`), and no state on disk is required apart from a locally generated TLS CA bundle.
 
 ## 1. Overview
 
@@ -39,7 +39,7 @@ The two halves are deliberately asymmetric. The passthrough half must not unders
 | Bind address | `127.0.0.1` by default, port `24181`; `config.Validate` rejects any non-loopback host (`internal/config/config.go`) |
 | Dual protocol on one port | `tlsdual.WrapDualListener` accepts TCP, peeks one byte per connection, and wraps the connection in `tls.Server` when the byte is `0x16` (TLS ClientHello); otherwise it forwards plain HTTP (`internal/tlsdual/listener.go`) |
 | Peek safety | Each peek runs in its own goroutine with a 5 s read deadline, so a silent client cannot stall `Accept`; the consumed byte is replayed by `prefixedConn` (`internal/tlsdual/listener.go`) |
-| TLS parameters | `MinVersion: tls.VersionTLS12`, `NextProtos: ["h2", "http/1.1"]`, certificate for `127.0.0.1`, `::1`, `localhost` (`internal/tlsdual/certs.go`) |
+| TLS parameters & CA bundle | `MinVersion: tls.VersionTLS12`, `NextProtos: ["h2", "http/1.1"]`, certificate for `127.0.0.1`, `::1`, `localhost` (`internal/tlsdual/certs.go`). `ca-bundle.pem` appends the local CA to system root certificates read from standard Unix CA files (`internal/tlsdual/certs_unix.go`) or exported from the Windows `ROOT` certificate store via stdlib `syscall.Cert*` bindings to `crypt32.dll` (`internal/tlsdual/certs_windows.go`), plus any `SSL_CERT_FILE` override |
 | Server timeouts | `WriteTimeout: 0` (SSE and bidirectional gRPC must never be cut), `ReadHeaderTimeout: 15s`, `IdleTimeout: 120s` (`internal/server/server.go`) |
 | Outbound client | `Timeout: 0`, `ForceAttemptHTTP2: true`, `ResponseHeaderTimeout: 180s`, `DisableCompression: true`, no redirect following (`internal/passthrough/passthrough.go`) |
 | DeepSeek client | `ResponseHeaderTimeout` and a resettable idle watchdog of 12 minutes; the watchdog is reset by every byte read, so `: keep-alive` comments keep queued requests alive (`internal/deepseek/client.go`, `internal/config/config.go`) |
@@ -160,56 +160,71 @@ Two of the three augmented endpoints are **not** catalog builders: `InjectExperi
 
 ## 8. CLI surface
 
-`cmd/deepseek-agy/main.go` dispatches seven commands, two of which (`auth`, `config`) are subgroups. The Go module path is `github.com/hoangnecon/deepseek-agy`, so the binary can be installed with `go install github.com/hoangnecon/deepseek-agy/cmd/deepseek-agy@latest` or `make install` (which drops it in `$(PREFIX)/bin`, default `~/.local/bin`).
+`cmd/deepseek-agy/main.go` dispatches seven commands, two of which (`auth`, `config`) are subgroups. The Go module path is `github.com/hoangnecon/deepseek-agy`, so the binary can be installed with `go install github.com/hoangnecon/deepseek-agy/cmd/deepseek-agy@latest`, `make install` on macOS/Unix (default `~/.local/bin`), or `.\scripts\install.ps1` on Windows (default `%USERPROFILE%\.local\bin`).
 
 | Command | Flags | Purpose |
 |---|---|---|
-| `auth login` | `--key`, `--stdin`, `--no-verify` | Verify the key with `ListModels`, then store it in `<config dir>/credentials.json` with mode `0600`. Prompts with echo disabled when stdin is a TTY; `--no-verify` skips the network check |
-| `auth status` | `--json`, `--offline` | Report the key source (`env`, `file`, `none`), masked key, config paths, available models, and balance. `--offline` makes no network calls; insecure credentials permissions are reported with a `chmod 600` hint |
+| `auth login` | `--key`, `--stdin`, `--no-verify` | Verify the key with `ListModels`, then store it in `<config dir>/credentials.json` (`0600` on Unix; user-profile NTFS ACLs on Windows). Prompts with echo disabled when stdin is a terminal (`stty -echo` on Unix in `auth_unix.go`, Win32 Console API `GetConsoleMode`/`SetConsoleMode` clearing `ENABLE_ECHO_INPUT` on Windows in `auth_windows.go`); `--no-verify` skips the network check |
+| `auth status` | `--json`, `--offline` | Report the key source (`env`, `file`, `none`), masked key, config paths, available models, and balance. `--offline` makes no network calls; on Unix, insecure credentials permissions are reported with a `chmod 600` hint |
 | `auth logout` | — | Delete the stored credentials file (idempotent) and warn if the shell still exports `DEEPSEEK_API_KEY` |
 | `config show` | `--json` | Print effective non-secret settings; the report type has no key field, so a key cannot be printed |
 | `config set` | `<key> <value>` | Validate and persist `host`, `port`, `enable-pro`, `no-fast`, or `app-path` in `config.json` |
 | `config unset` | `<key>` | Clear one stored field, leaving the others intact |
-| `config path` | — | Print the config directory, `config.json`, `credentials.json`, and `certs/` |
+| `config path` | — | Print the config directory (`~/Library/Application Support/deepseek-agy` on macOS; `%APPDATA%\deepseek-agy` on Windows), `config.json`, `credentials.json`, and `certs/` |
 | `serve` | `--host`, `--port`, `--enable-pro`, `--no-fast`, `--allow-passthrough-only` | Run the gateway standalone; `GET /healthz` reports `ok`, `service`, `caBundle` |
 | `launch` | `--host`, `--port`, `--enable-pro`, `--no-fast`, `--app`, `--restart` | Validate or start the gateway, then launch Antigravity with a scrubbed child environment |
-| `doctor` | `--host`, `--port`, `--json` | Check the app bundle, certificate files and permissions, `/healthz` identity, and the DeepSeek key via `GET /models` |
+| `doctor` | `--host`, `--port`, `--json` | Check the Antigravity executable, certificate files (and POSIX permissions on Unix), `/healthz` identity, and the DeepSeek key via `GET /models` |
 | `smoke` | `--enable-pro` | Run the seven minimal-token DeepSeek V4.1 protocol probes from the API specification |
 | `version` | — | Print gateway version, Go version, and spec revision |
 
 Settings resolve as **CLI flag > environment variable > stored file > default** (`config.LoadEffective` in `internal/config/config.go`). Environment: `DEEPSEEK_API_KEY` (takes precedence over the stored key and reports `keySource: "env"`), `DEEPSEEK_AGY_CONFIG_DIR`, `DEEPSEEK_AGY_HOST`, `DEEPSEEK_AGY_PORT`, `DEEPSEEK_ENABLE_PRO`, `DEEPSEEK_DISABLE_FAST`, `DEEPSEEK_AGY_APP_PATH`. An empty value counts as unset, so a stored setting survives `DEEPSEEK_ENABLE_PRO=""`.
 
+Default Antigravity path resolution is platform-aware (`config.DefaultAppPathForEnv` in `internal/config/default_app_other.go` and `default_app_windows.go`, paired with `resolveAppExecutable` in `cmd/deepseek-agy/platform_unix.go` and `platform_windows.go`):
+
+- **macOS:** `/Applications/Antigravity 2.app` (resolves `<app-path>/Contents/MacOS/Antigravity`).
+- **Windows:** auto-detects the first existing executable among `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Programs\Antigravity 2\Antigravity.exe`, `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`, and `%ProgramFiles%\Antigravity 2\Antigravity.exe` (falling back to `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`). `--app` and `app-path` accept either the `.exe` or its install directory.
+
 `auth login` verifies the key with `GET /models` and, best effort, reads `GET /user/balance` to show the account balance; a failed balance lookup is a warning, not a login failure. `auth status` performs the same two calls unless `--offline` is set.
 
-`launch` refuses to run when Antigravity is already open, because an Electron single-instance handoff silently discards the injected environment; `--restart` instead asks macOS to quit the app gracefully through `osascript` (never a signal), waits up to 10 s for it to exit, and then relaunches. `launch` also refuses to reuse a listener whose `/healthz` identity or `caBundle` does not match, so a gateway from another build is never mistaken for this one (`cmd/deepseek-agy/launch.go`).
+`launch` refuses to run when Antigravity is already open, because an Electron single-instance handoff silently discards the injected environment:
+
+- **macOS (`cmd/deepseek-agy/platform_unix.go`):** detects running processes via `ps`; `--restart` requests a graceful quit through AppleScript (`osascript`, never `SIGKILL`), waits up to 10 s for exit, and relaunches.
+- **Windows (`cmd/deepseek-agy/platform_windows.go`):** detects running processes via native Win32 process enumeration in `kernel32.dll` (`CreateToolhelp32Snapshot`, `Process32FirstW`/`Process32NextW`, `OpenProcess`, `QueryFullProcessImageNameW`), comparing normalized case-insensitive executable paths; `--restart` posts `WM_CLOSE` via `user32.dll` (`EnumWindows`, `GetWindowThreadProcessId`, `PostMessageW`) to windows owned by matching PIDs (never `TerminateProcess` or `taskkill /F`), waits up to 10 s, and relaunches.
+
+`launch` also scrubs `DEEPSEEK_API_KEY` from the child environment (case-insensitively on Windows in `BuildAntigravityEnv`), refuses to reuse a listener whose `/healthz` identity or normalized `caBundle` path does not match (`cmd/deepseek-agy/launch.go`), and prints an optional terminal scrub snippet (`~/.zshrc` on macOS/Unix; PowerShell `$PROFILE` snippet plus CMD note on Windows) without editing any file.
 
 ## 9. Package map
 
 | Package | Responsibility |
 |---|---|
-| `internal/config` | Defaults, layered config and credential store, loopback and SSRF validation, secret wrapper and redaction |
+| `internal/config` | Platform-aware defaults (`default_app_windows.go`, `default_app_other.go`), layered config and credential store, loopback and SSRF validation, secret wrapper and redaction |
 | `internal/gemini` | `v1beta` JSON types, path parser, SSE and JSON-array stream writer, error envelope and status mapping |
 | `internal/deepseek` | Chat Completions types, HTTP/SSE client, idle watchdog, error decoding |
 | `internal/translate` | Request and response translation, tool-name map, schema normalization, pairing sanitizer, token estimator |
 | `internal/replay` | Bounded LRU + TTL cache for `reasoning_content` |
 | `internal/passthrough` | Byte-for-byte HTTP and HTTP/2 gRPC proxy, augmented-route decoder, upstream fallback |
-| `internal/tlsdual` | Local ECDSA CA and leaf certificate, combined CA bundle, `0x16` peek listener |
+| `internal/tlsdual` | Local ECDSA CA and leaf certificate, combined CA bundle (Unix CA paths / Windows `ROOT` store via `crypt32.dll`), `0x16` peek listener |
 | `internal/catalog` | Cloud catalog and experiment-flag augmentation |
 | `internal/server` | Route dispatch, `BrowserGuard`, model allowlist, handler wiring |
-| `cmd/deepseek-agy` | `auth`, `config`, `serve`, `launch`, `doctor`, `smoke`, `version` |
+| `cmd/deepseek-agy` | `auth` (`auth_unix.go`/`auth_windows.go`), `config`, `serve`, `launch` (`platform_unix.go`/`platform_windows.go`), `doctor`, `smoke`, `version` |
 
 ## 10. Verification
 
 ```sh
+# macOS / Unix:
 make vet
 make test
+
+# Windows (PowerShell):
+go vet ./...
+go test -count=1 ./...
 ```
 
-The suite is organised so each architectural claim has a named test: byte identity and fail-open in `internal/passthrough`, dual-protocol and certificate reuse in `internal/tlsdual`, effort precedence and replay tiers in `internal/translate`, eviction and concurrency in `internal/replay`, catalog slot allocation in `internal/catalog`, and end-to-end CloudCode catalog plus SSE/array streaming in `internal/server`.
+The suite is organised so each architectural claim has a named test: byte identity and fail-open in `internal/passthrough`, dual-protocol, certificate reuse, and Windows `ROOT` store bundling in `internal/tlsdual`, effort precedence and replay tiers in `internal/translate`, eviction and concurrency in `internal/replay`, catalog slot allocation in `internal/catalog`, and end-to-end CloudCode catalog plus SSE/array streaming in `internal/server`.
 
 Two runtime checks are worth running after any Antigravity update, because parts of the contract are undocumented (see [Security §8](./security.md#8-undocumented-internal-interface-caveat)):
 
 ```sh
-./deepseek-agy doctor
-./deepseek-agy smoke
+deepseek-agy doctor
+deepseek-agy smoke
 ```

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -28,6 +29,10 @@ func mustFileMode(t *testing.T, path string, want os.FileMode) {
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("os.Stat(%q): %v", path, err)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows enforces access through NTFS ACLs; POSIX permission bits are advisory there.
+		return
 	}
 	if got := info.Mode().Perm(); got != want {
 		t.Fatalf("%s mode = %04o, want %04o", filepath.Base(path), got, want)
@@ -293,6 +298,9 @@ func TestLoadStoredCredentialsMissingFile(t *testing.T) {
 }
 
 func TestLoadStoredCredentialsRefusesInsecurePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits are not enforced on Windows")
+	}
 	const secret = "sk-insecure-perm-key-42"
 	for _, mode := range []os.FileMode{0o644, 0o640, 0o604, 0o660, 0o666, 0o664} {
 		cfgDir := t.TempDir()

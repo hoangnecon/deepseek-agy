@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -81,8 +82,10 @@ func TestEnsureLocalCertsPermissionsSANsAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat certs dir: %v", err)
 	}
-	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
-		t.Fatalf("certs dir perm = %04o, want 0700", perm)
+	if runtime.GOOS != "windows" {
+		if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("certs dir perm = %04o, want 0700", perm)
+		}
 	}
 
 	for _, keyPath := range []string{paths.CAKey, paths.ServerKey} {
@@ -90,8 +93,10 @@ func TestEnsureLocalCertsPermissionsSANsAndReuse(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat key %s: %v", keyPath, err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("key %s perm = %04o, want 0600", keyPath, perm)
+		if runtime.GOOS != "windows" {
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("key %s perm = %04o, want 0600", keyPath, perm)
+			}
 		}
 	}
 
@@ -100,8 +105,10 @@ func TestEnsureLocalCertsPermissionsSANsAndReuse(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat pub %s: %v", pubPath, err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o644 {
-			t.Fatalf("pub %s perm = %04o, want 0644", pubPath, perm)
+		if runtime.GOOS != "windows" {
+			if perm := info.Mode().Perm(); perm != 0o644 {
+				t.Fatalf("pub %s perm = %04o, want 0644", pubPath, perm)
+			}
 		}
 	}
 
