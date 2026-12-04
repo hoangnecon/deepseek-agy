@@ -1,0 +1,6 @@
+/deepseek-agy
+*.out
+*.test
+*.local
+.DS_Store
+.env
