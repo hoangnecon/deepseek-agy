@@ -1,11 +1,26 @@
 package catalog
 
 import (
+	"bytes"
+	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 )
+
+//go:embed deepseek.svg
+var deepSeekIconSVG []byte
+
+// deepSeekIconDataURI is a whitespace-free data:image/svg+xml;base64 URI accepted by
+// Antigravity's model picker iconDetails validator for both light and dark themes.
+var deepSeekIconDataURI = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(bytes.TrimSpace(deepSeekIconSVG))
+
+// DeepSeekIconDataURI returns the embedded DeepSeek SVG icon as a base64 data URI.
+func DeepSeekIconDataURI() string {
+	return deepSeekIconDataURI
+}
 
 const (
 	PlaceholderSlotMin = 334
@@ -292,6 +307,10 @@ func buildModelEntry(
 		"toolFormatterType":          "TOOL_FORMATTER_TYPE_NONE",
 		"quotaInfo": map[string]any{
 			"remainingFraction": 1.0,
+		},
+		"iconDetails": map[string]any{
+			"uri":     deepSeekIconDataURI,
+			"darkUri": deepSeekIconDataURI,
 		},
 	}
 	if thinking {

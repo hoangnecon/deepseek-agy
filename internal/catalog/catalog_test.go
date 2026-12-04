@@ -2,8 +2,10 @@ package catalog_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hoangnecon/deepseek-agy/internal/catalog"
@@ -102,6 +104,7 @@ func TestInjectAvailableModelsSlotsGroupingSortsAndContextMath(t *testing.T) {
 		if quota["remainingFraction"] != 1.0 {
 			t.Fatalf("%s remainingFraction = %v", k, quota["remainingFraction"])
 		}
+		assertValidDeepSeekIconDetails(t, k, entry)
 	}
 
 	// Verify shared 1,048,576 context math and thinking fields per variant.
@@ -223,6 +226,7 @@ func TestInjectAvailableModelsEnableProAndDisableFastFlags(t *testing.T) {
 		if len(mimes) != 1 || mimes["text/plain"] != true {
 			t.Fatalf("%s must support only text/plain, got %+v", key, mimes)
 		}
+		assertValidDeepSeekIconDetails(t, key, entry)
 	}
 	proHigh := modelsPro["byom/deepseek-v4-pro-high"].(map[string]any)
 	if proHigh["modelUrl"] != "gemini-api://deepseek-v4-pro@high" || proHigh["maxTokens"] != float64(1032192) {
@@ -338,5 +342,35 @@ func TestInjectAvailableModelsCreatesMissingGroupingAndSorts(t *testing.T) {
 	sorts, ok := doc["agentModelSorts"].([]any)
 	if !ok || len(sorts) != 1 {
 		t.Fatalf("expected agentModelSorts created when missing, got %+v", doc["agentModelSorts"])
+	}
+}
+
+func assertValidDeepSeekIconDetails(t *testing.T, modelKey string, entry map[string]any) {
+	t.Helper()
+	iconDetails, ok := entry["iconDetails"].(map[string]any)
+	if !ok || iconDetails == nil {
+		t.Fatalf("%s missing iconDetails", modelKey)
+	}
+	wantURI := catalog.DeepSeekIconDataURI()
+	const prefix = "data:image/svg+xml;base64,"
+	for _, field := range []string{"uri", "darkUri"} {
+		uri, _ := iconDetails[field].(string)
+		if uri != wantURI {
+			t.Fatalf("%s iconDetails.%s = %q, want %q", modelKey, field, uri, wantURI)
+		}
+		if !strings.HasPrefix(uri, prefix) {
+			t.Fatalf("%s iconDetails.%s missing prefix %q", modelKey, field, prefix)
+		}
+		if strings.ContainsAny(uri, " \t\r\n") {
+			t.Fatalf("%s iconDetails.%s must not contain whitespace", modelKey, field)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, prefix))
+		if err != nil {
+			t.Fatalf("%s iconDetails.%s invalid base64: %v", modelKey, field, err)
+		}
+		svg := string(decoded)
+		if !strings.HasPrefix(svg, "<svg ") || !strings.HasSuffix(svg, "</svg>") || !strings.Contains(svg, "#4D6BFE") {
+			t.Fatalf("%s iconDetails.%s decoded unexpected SVG payload", modelKey, field)
+		}
 	}
 }
