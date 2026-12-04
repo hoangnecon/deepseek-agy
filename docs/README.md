@@ -1,6 +1,6 @@
 # Deepseekagy Documentation
 
-Deepseekagy is a zero-dependency Go loopback gateway for **macOS and Windows** that lets **Antigravity Desktop 2.0** use **DeepSeek V4.1 Flash** (`deepseek-flash`) and optionally **DeepSeek V4 Pro** (`deepseek-v4-pro`) from its own model picker, while every native Google and Claude request continues to reach Google unmodified, byte for byte.
+deepseek-agy is a small Go gateway for **macOS and Windows** that adds **DeepSeek V4.1 Flash** (`deepseek-flash`) and optionally **DeepSeek V4 Pro** (`deepseek-v4-pro`) to the **Antigravity Desktop 2.0** model picker. Native Google and Claude requests still reach Google unmodified.
 
 The gateway listens only on loopback, requires only `DEEPSEEK_API_KEY`, and never patches the Antigravity installation, shell profiles (`~/.zshrc`, PowerShell `$PROFILE`), `LaunchAgents`, the Windows Registry or `PATH`, the macOS Keychain, or the Windows certificate store.
 

@@ -18,7 +18,7 @@ flowchart TB
     CERTS --- GW
 ```
 
-Everything inside the local machine is assumed to be the same principal. Anything outside is untrusted. The interesting boundary is therefore not "who can reach the port" — loopback is reachable by every local process — but "what a browser page or a DNS-rebinding trick can make the port do".
+Everything inside the local machine is assumed to be the same principal. Anything outside is untrusted. The interesting boundary is therefore not "who can reach the port" (every local process can) but "what a browser page or a DNS-rebinding trick can make the port do".
 
 ## 2. Loopback-only binding
 
@@ -32,7 +32,7 @@ Everything inside the local machine is assumed to be the same principal. Anythin
 
 | Request shape | Result |
 |---|---|
-| No `Origin` and no `Sec-Fetch-Site` | Allowed. Native clients — Electron, the IDE language server, the `agy` CLI, gRPC — send neither header, and some send an upstream `Host` such as `daily-cloudcode-pa.googleapis.com:443` over TLS |
+| No `Origin` and no `Sec-Fetch-Site` | Allowed. Native clients (Electron, the IDE language server, the `agy` CLI, gRPC) send neither header, and some send an upstream `Host` such as `daily-cloudcode-pa.googleapis.com:443` over TLS |
 | Browser request (`Origin` and/or `Sec-Fetch-Site` present) with a non-loopback `Host` | `403 PERMISSION_DENIED` |
 | `Sec-Fetch-Site` present and not `same-origin`, and not a VS Code webview origin | `403 PERMISSION_DENIED` |
 | `Origin` absent while `Sec-Fetch-Site` is `same-origin`, or `Origin` same-origin, or `vscode-file://` / `vscode-webview://` | Allowed |
@@ -58,7 +58,7 @@ The Antigravity voice channel is gRPC over HTTP/2 with TLS, on the same loopback
 | Leaf certificate | ECDSA P-256; valid 825 days; `server.key` mode `0600` and `server.crt` mode `0644` on macOS/Unix |
 | Directory | `os.UserConfigDir()/deepseek-agy/certs` (`~/Library/Application Support/deepseek-agy/certs` on macOS; `%APPDATA%\deepseek-agy\certs` on Windows); mode `0700` (re-`chmod`ed on every start on macOS/Unix) |
 | Leaf SANs | `IP:127.0.0.1`, `IP:::1`, `DNS:localhost` |
-| Combined bundle | `ca-bundle.pem` (`0644` on macOS/Unix), containing the system root CAs **plus** the local CA. On macOS/Unix, system roots are read from platform CA files (`internal/tlsdual/certs_unix.go`); on Windows, system roots are exported from the Windows `ROOT` certificate store via stdlib `syscall.Cert*` bindings to `crypt32.dll` (`internal/tlsdual/certs_windows.go`, zero external dependencies). Any `SSL_CERT_FILE` override is also appended |
+| Combined bundle | `ca-bundle.pem` (`0644` on macOS/Unix), containing the system root CAs **plus** the local CA. On macOS/Unix, system roots are read from platform CA files (`internal/tlsdual/certs_unix.go`); on Windows, system roots are exported from the Windows `ROOT` certificate store via stdlib `syscall.Cert*` bindings to `crypt32.dll` (`internal/tlsdual/certs_windows.go`, no external dependencies). Any `SSL_CERT_FILE` override is also appended |
 | Rotation | Certificates are regenerated when they expire within 30 days, or when the key algorithm, SANs, or CA signature no longer validate |
 | Writes | Temp file + `rename`, with the target mode set before any bytes are written on macOS/Unix |
 
@@ -67,8 +67,8 @@ Deliberate limitations:
 - The CA is **not** installed into the macOS System or Login keychain, nor into the Windows certificate store (`ROOT` or any other store). Nothing outside the launched Antigravity process trusts it.
 - Only the launched child process receives `SSL_CERT_FILE=<config dir>/certs/ca-bundle.pem`. Opening Antigravity from the Dock (macOS) or Start Menu / desktop shortcut (Windows) afterwards sees the stock trust store and the stock endpoints.
 - Because the bundle also contains the system roots, the child can still validate real Google endpoints while trusting the loopback leaf.
-- Platform verifier caveat: Go's native `crypto/x509` verifier on macOS and Windows delegates to the OS trust store and ignores `SSL_CERT_FILE`. The gateway therefore builds its own outbound client config by appending the PEMs from `SSL_CERT_FILE` and `CURL_CA_BUNDLE` to `x509.SystemCertPool()` (`tlsdual.ClientTLSConfigFromEnv`). Without that, a CA supplied only through `SSL_CERT_FILE` — for example a corporate TLS-inspection root — would be ignored, and outbound calls through that proxy would fail.
-- A local attacker who can read `ca.key` can impersonate the loopback endpoint. Mode `0600` in a `0700` directory on macOS/Unix — and Windows user-profile NTFS ACLs on `%APPDATA%\deepseek-agy` — limit that to the same user, which is the threat model above.
+- Platform verifier caveat: Go's native `crypto/x509` verifier on macOS and Windows delegates to the OS trust store and ignores `SSL_CERT_FILE`. The gateway therefore builds its own outbound client config by appending the PEMs from `SSL_CERT_FILE` and `CURL_CA_BUNDLE` to `x509.SystemCertPool()` (`tlsdual.ClientTLSConfigFromEnv`). Without that, a CA supplied only through `SSL_CERT_FILE` (for example a corporate TLS-inspection root) would be ignored, and outbound calls through that proxy would fail.
+- A local attacker who can read `ca.key` can impersonate the loopback endpoint. Mode `0600` in a `0700` directory on macOS/Unix, and profile NTFS ACLs on `%APPDATA%\deepseek-agy` on Windows, limit that to the same user, which is the threat model above.
 
 ## 5. Credential handling
 

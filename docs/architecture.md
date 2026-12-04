@@ -5,7 +5,7 @@ Deepseekagy is a single Go binary (`deepseek-agy`) for **macOS and Windows** tha
 1. **Get out of the way** of native Google and Claude traffic, which is forwarded byte for byte.
 2. **Translate** Google Gemini `v1beta` requests for the models the operator mapped to DeepSeek, and translate DeepSeek's OpenAI-compatible responses back into Gemini responses.
 
-Everything runs in one process on the loopback interface. There is no database, no external Go dependency (`go.mod` declares zero `require` directives; Windows OS integration uses pure stdlib `syscall` — `syscall.NewLazyDLL` for `kernel32.dll`/`user32.dll` and stdlib `syscall.Cert*` bindings to `crypt32.dll`), and no state on disk is required apart from a locally generated TLS CA bundle.
+Everything runs in one process on the loopback interface. There is no database, no external Go dependency (`go.mod` has no `require` lines; Windows integration uses stdlib `syscall`, with `syscall.NewLazyDLL` for `kernel32.dll` and `user32.dll` and the `syscall.Cert*` bindings for `crypt32.dll`), and no on-disk state beyond a locally generated TLS CA bundle.
 
 ## 1. Overview
 
@@ -57,7 +57,7 @@ A single process serves both plain HTTP and HTTP/2-over-TLS. That is what allows
 | 3 | `/v1alpha:`, `/v1alpha/`, `/v1beta:`, `/v1main:`, `/v1main/` | `handleAICode` | `GET …:fetchConfig` is augmented; everything else is a direct streaming passthrough |
 | 4 | `/v1beta/`, `/v1/`, `/models`, `/models/` | `handleGemini` | Model discovery, `:countTokens`, `:generateContent`, `:streamGenerateContent` |
 | 5 | `/` | inline | Identity JSON (`ok`, `service`, `caBundle`) |
-| 6 | anything else | — | `404 NOT_FOUND` in the Gemini error envelope |
+| 6 | anything else | none | `404 NOT_FOUND` in the Gemini error envelope |
 
 Gemini handling is auth-aware (`internal/server/handlers.go`):
 
@@ -154,7 +154,7 @@ Tier 3 is intentionally a plain empty string rather than an invented summary: it
 - **Grouping.** A `groupedModels["byom/<alias>"]` record declares `defaultThinkingSuffix: "high"` and the supported suffixes, which is what turns three entries into one picker row with an effort selector.
 - **Ordering.** Injected keys are appended to the `Recommended` → `Models` group of `agentModelSorts`, with the default `high` variant placed first among the injected keys so the picker selects it by default.
 - **Capabilities.** Entries declare `supportsImages` only for `deepseek-flash`, and `supportedMimeTypes` is `text/plain` plus `image/png`, `image/jpeg`, `image/webp`, `image/gif` when vision is enabled.
-- **Catalog budget.** Entries advertise `maxTokens` of 1,032,192 (thinking) or 1,040,000 (fast). Antigravity compacts a conversation at `maxTokens − max(maxOutputTokens, 40000)`, so those values place the compaction threshold at roughly 966K tokens for thinking variants and 1,000K for the non-thinking variant — inside DeepSeek's 1,048,576-token window, with room left for the next turn.
+- **Catalog budget.** Entries advertise `maxTokens` of 1,032,192 (thinking) or 1,040,000 (fast). Antigravity compacts a conversation at `maxTokens − max(maxOutputTokens, 40000)`, so those values place the compaction threshold at roughly 966K tokens for thinking variants and 1,000K for the non-thinking variant, which sits inside DeepSeek's 1,048,576-token window with room left for the next turn.
 - **Picker icon.** Entries include `iconDetails` (`uri` and `darkUri`) carrying the embedded DeepSeek SVG (`internal/catalog/deepseek.svg`) encoded as a whitespace-free `data:image/svg+xml;base64,…` URI, so Antigravity renders the DeepSeek logo offline in both light and dark themes without external CDN calls or app patching.
 
 Two of the three augmented endpoints are **not** catalog builders: `InjectExperiments` and `InjectAICodeConfig` only append the DeepSeek keys to an `orchestrator-model-roles` flag that the account already returned. If the flag is absent, the response is returned byte-identically and no entitlement is synthesized. This is a hard anti-goal, not a configuration option.
@@ -167,16 +167,16 @@ Two of the three augmented endpoints are **not** catalog builders: `InjectExperi
 |---|---|---|
 | `auth login` | `--key`, `--stdin`, `--no-verify` | Verify the key with `ListModels`, then store it in `<config dir>/credentials.json` (`0600` on Unix; user-profile NTFS ACLs on Windows). Prompts with echo disabled when stdin is a terminal (`stty -echo` on Unix in `auth_unix.go`, Win32 Console API `GetConsoleMode`/`SetConsoleMode` clearing `ENABLE_ECHO_INPUT` on Windows in `auth_windows.go`); `--no-verify` skips the network check |
 | `auth status` | `--json`, `--offline` | Report the key source (`env`, `file`, `none`), masked key, config paths, available models, and balance. `--offline` makes no network calls; on Unix, insecure credentials permissions are reported with a `chmod 600` hint |
-| `auth logout` | — | Delete the stored credentials file (idempotent) and warn if the shell still exports `DEEPSEEK_API_KEY` |
+| `auth logout` | none | Delete the stored credentials file (idempotent) and warn if the shell still exports `DEEPSEEK_API_KEY` |
 | `config show` | `--json` | Print effective non-secret settings; the report type has no key field, so a key cannot be printed |
 | `config set` | `<key> <value>` | Validate and persist `host`, `port`, `enable-pro`, `no-fast`, or `app-path` in `config.json` |
 | `config unset` | `<key>` | Clear one stored field, leaving the others intact |
-| `config path` | — | Print the config directory (`~/Library/Application Support/deepseek-agy` on macOS; `%APPDATA%\deepseek-agy` on Windows), `config.json`, `credentials.json`, and `certs/` |
+| `config path` | none | Print the config directory (`~/Library/Application Support/deepseek-agy` on macOS; `%APPDATA%\deepseek-agy` on Windows), `config.json`, `credentials.json`, and `certs/` |
 | `serve` | `--host`, `--port`, `--enable-pro`, `--no-fast`, `--allow-passthrough-only` | Run the gateway standalone; `GET /healthz` reports `ok`, `service`, `caBundle` |
 | `launch` | `--host`, `--port`, `--enable-pro`, `--no-fast`, `--app`, `--restart` | Validate or start the gateway, then launch Antigravity with a scrubbed child environment |
 | `doctor` | `--host`, `--port`, `--json` | Check the Antigravity executable, certificate files (and POSIX permissions on Unix), `/healthz` identity, and the DeepSeek key via `GET /models` |
 | `smoke` | `--enable-pro` | Run the seven minimal-token DeepSeek V4.1 protocol probes from the API specification |
-| `version` | — | Print gateway version, Go version, and spec revision |
+| `version` | none | Print gateway version, Go version, and spec revision |
 
 Settings resolve as **CLI flag > environment variable > stored file > default** (`config.LoadEffective` in `internal/config/config.go`). Environment: `DEEPSEEK_API_KEY` (takes precedence over the stored key and reports `keySource: "env"`), `DEEPSEEK_AGY_CONFIG_DIR`, `DEEPSEEK_AGY_HOST`, `DEEPSEEK_AGY_PORT`, `DEEPSEEK_ENABLE_PRO`, `DEEPSEEK_DISABLE_FAST`, `DEEPSEEK_AGY_APP_PATH`. An empty value counts as unset, so a stored setting survives `DEEPSEEK_ENABLE_PRO=""`.
 
